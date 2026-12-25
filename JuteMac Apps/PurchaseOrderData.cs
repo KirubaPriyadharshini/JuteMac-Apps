@@ -344,6 +344,27 @@ CREATE INDEX IF NOT EXISTS IX_PurchaseOrderQtyHistory_Po ON PurchaseOrderQtyHist
                         }
                     }
                 }
+                // the file paths are kept relative to the Purchase Order folder (older rows hold the full path)
+                var oldPaths = new List<KeyValuePair<long, string>>();
+                using (var cmd = new SQLiteCommand("SELECT Id, FilePath FROM PurchaseOrder;", conn))
+                using (var reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        string stored = reader.GetString(1);
+                        string relative = AppPaths.PoStored(stored);
+                        if (relative != stored) oldPaths.Add(new KeyValuePair<long, string>(reader.GetInt64(0), relative));
+                    }
+                }
+                foreach (var pair in oldPaths)
+                {
+                    using (var cmd = new SQLiteCommand("UPDATE PurchaseOrder SET FilePath = @P WHERE Id = @Id;", conn))
+                    {
+                        cmd.Parameters.AddWithValue("@P", pair.Value);
+                        cmd.Parameters.AddWithValue("@Id", pair.Key);
+                        cmd.ExecuteNonQuery();
+                    }
+                }
                 // the rows made when an item is invoiced in parts (also added by the invoice part; the dashboard needs it)
                 using (var cmd = new SQLiteCommand("SELECT COUNT(*) FROM pragma_table_info('PurchaseOrderItem') WHERE name = 'SplitFromId';", conn))
                 {
@@ -374,7 +395,7 @@ CREATE INDEX IF NOT EXISTS IX_PurchaseOrderQtyHistory_Po ON PurchaseOrderQtyHist
             using (var conn = Open())
             using (var cmd = new SQLiteCommand("UPDATE PurchaseOrder SET FilePath = @Path, FileName = @Name WHERE Id = @Id;", conn))
             {
-                cmd.Parameters.AddWithValue("@Path", filePath ?? "");
+                cmd.Parameters.AddWithValue("@Path", AppPaths.PoStored(filePath));
                 cmd.Parameters.AddWithValue("@Name", fileName ?? "");
                 cmd.Parameters.AddWithValue("@Id", poId);
                 cmd.ExecuteNonQuery();
@@ -415,7 +436,7 @@ CREATE INDEX IF NOT EXISTS IX_PurchaseOrderQtyHistory_Po ON PurchaseOrderQtyHist
             {
                 while (reader.Read())
                 {
-                    result[reader.GetString(0).ToUpperInvariant()] = FinYearOf(reader.GetString(1), reader.GetString(2));
+                    result[AppPaths.PoFull(reader.GetString(0)).ToUpperInvariant()] = FinYearOf(reader.GetString(1), reader.GetString(2));
                 }
             }
             return result;
@@ -560,7 +581,7 @@ SELECT last_insert_rowid();", conn, tx))
                     cmd.Parameters.AddWithValue("@ClientCode", po.ClientCode ?? "");
                     cmd.Parameters.AddWithValue("@ClientName", po.ClientName ?? "");
                     cmd.Parameters.AddWithValue("@FileName", po.FileName ?? "");
-                    cmd.Parameters.AddWithValue("@FilePath", po.FilePath ?? "");
+                    cmd.Parameters.AddWithValue("@FilePath", AppPaths.PoStored(po.FilePath));
                     cmd.Parameters.AddWithValue("@PoNumber", (po.PoNumber ?? "").Trim());
                     cmd.Parameters.AddWithValue("@PoDate", po.PoDate ?? "");
                     cmd.Parameters.AddWithValue("@Columns", string.Join(Separator.ToString(), po.Columns));
@@ -595,7 +616,7 @@ VALUES (@PoId, @RowNo, @Cells, @ItemLabel, @OrderedQty, 0, 'Not Yet Started', @N
             using (var conn = Open())
             using (var cmd = new SQLiteCommand("SELECT * FROM PurchaseOrder WHERE FilePath = @Path COLLATE NOCASE;", conn))
             {
-                cmd.Parameters.AddWithValue("@Path", path);
+                cmd.Parameters.AddWithValue("@Path", AppPaths.PoStored(path));
                 using (var reader = cmd.ExecuteReader())
                 {
                     return reader.Read() ? ReadOrder(reader) : null;
@@ -644,7 +665,7 @@ GROUP BY p.Id;", conn))
             {
                 while (reader.Read())
                 {
-                    result[reader.GetString(0).ToUpperInvariant()] = new[] { reader.GetInt32(2), reader.GetInt32(1) };
+                    result[AppPaths.PoFull(reader.GetString(0)).ToUpperInvariant()] = new[] { reader.GetInt32(2), reader.GetInt32(1) };
                 }
             }
             return result;
@@ -788,7 +809,7 @@ VALUES (@PoId, @ItemId, @Label, @Old, @New, @Status, @Now, @By);", conn, tx))
             using (var cmd = new SQLiteCommand(
                 "UPDATE PurchaseOrder SET Status = 'Completed', FilePath = @Path, FileName = CASE WHEN FilePath LIKE 'manual:%' THEN FileName ELSE @Name END, CompletedOn = @Now WHERE Id = @Id;", conn))
             {
-                cmd.Parameters.AddWithValue("@Path", newPath);
+                cmd.Parameters.AddWithValue("@Path", AppPaths.PoStored(newPath));
                 cmd.Parameters.AddWithValue("@Name", Path.GetFileName(newPath));
                 cmd.Parameters.AddWithValue("@Now", Now());
                 cmd.Parameters.AddWithValue("@Id", poId);
@@ -847,7 +868,7 @@ ORDER BY p.ReceivedOn, p.Id;", conn))
                         PoId = reader.GetInt64(0),
                         ClientName = reader.GetString(1),
                         FileName = reader.GetString(2),
-                        FilePath = reader.GetString(3),
+                        FilePath = AppPaths.PoFull(reader.GetString(3)),
                         ReceivedOn = reader.GetString(4),
                         ItemCount = reader.GetInt32(5),
                         CompletedCount = reader.GetInt32(6)
@@ -884,7 +905,7 @@ ORDER BY p.ClientName COLLATE NOCASE, p.Id, COALESCE(o.RowNo, i.RowNo), i.Id;", 
                             PoId = reader.GetInt64(0),
                             ClientName = reader.GetString(1),
                             FileName = reader.GetString(2),
-                            FilePath = reader.GetString(3),
+                            FilePath = AppPaths.PoFull(reader.GetString(3)),
                             ReceivedOn = reader.GetString(4),
                             RowNo = reader.GetInt32(5),
                             ItemLabel = reader.GetString(6),
@@ -977,7 +998,7 @@ ORDER BY p.ClientName COLLATE NOCASE, p.Id, i.RowNo;";
                 ClientCode = r.GetString(r.GetOrdinal("ClientCode")),
                 ClientName = r.GetString(r.GetOrdinal("ClientName")),
                 FileName = r.GetString(r.GetOrdinal("FileName")),
-                FilePath = r.GetString(r.GetOrdinal("FilePath")),
+                FilePath = AppPaths.PoFull(r.GetString(r.GetOrdinal("FilePath"))),
                 Columns = SplitCells(r.GetString(r.GetOrdinal("Columns"))),
                 Status = r.GetString(r.GetOrdinal("Status")),
                 ReceivedOn = r.GetString(r.GetOrdinal("ReceivedOn")),

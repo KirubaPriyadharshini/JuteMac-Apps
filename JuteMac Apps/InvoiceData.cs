@@ -400,6 +400,27 @@ CREATE TABLE IF NOT EXISTS InvoicePo (
                 AddColumnIfMissing(conn, "InvoiceLine", "Discount", "REAL NOT NULL DEFAULT 0");
                 AddColumnIfMissing(conn, "InvoiceLine", "CaseNo", "TEXT NOT NULL DEFAULT ''");
                 UpgradeToFinancialYears(conn);
+                // the folders are kept relative to the Invoice folder (older rows hold the full path)
+                var oldFolders = new List<KeyValuePair<long, string>>();
+                using (var cmd = new SQLiteCommand("SELECT Id, Folder FROM Invoice;", conn))
+                using (var reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        string stored = reader.GetString(1);
+                        string relative = AppPaths.InvoiceStored(stored);
+                        if (relative != stored) oldFolders.Add(new KeyValuePair<long, string>(reader.GetInt64(0), relative));
+                    }
+                }
+                foreach (var pair in oldFolders)
+                {
+                    using (var cmd = new SQLiteCommand("UPDATE Invoice SET Folder = @P WHERE Id = @Id;", conn))
+                    {
+                        cmd.Parameters.AddWithValue("@P", pair.Value);
+                        cmd.Parameters.AddWithValue("@Id", pair.Key);
+                        cmd.ExecuteNonQuery();
+                    }
+                }
             }
         }
 
@@ -636,7 +657,7 @@ SELECT last_insert_rowid();", conn, tx))
                     cmd.Parameters.AddWithValue("@Subtotal", inv.Subtotal);
                     cmd.Parameters.AddWithValue("@Tax", inv.Tax);
                     cmd.Parameters.AddWithValue("@Total", inv.Total);
-                    cmd.Parameters.AddWithValue("@Folder", inv.Folder ?? "");
+                    cmd.Parameters.AddWithValue("@Folder", AppPaths.InvoiceStored(inv.Folder));
                     cmd.Parameters.AddWithValue("@Now", Now());
                     invoiceId = Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
                 }
@@ -963,7 +984,7 @@ VALUES (@Po, @Row, @Cells, @Label, @Ordered, @Qty, 'Invoice Generated', @Now, @I
                             IgstPercent = r.GetDouble(r.GetOrdinal("IgstPercent")),
                             CourierCharges = r.GetDouble(r.GetOrdinal("CourierCharges")),
                             RoundOff = r.GetDouble(r.GetOrdinal("RoundOff")),
-                            Folder = r.GetString(r.GetOrdinal("Folder")),
+                            Folder = AppPaths.InvoiceFull(r.GetString(r.GetOrdinal("Folder"))),
                             CreatedOn = r.GetString(r.GetOrdinal("CreatedOn"))
                         };
                     }
@@ -979,9 +1000,15 @@ VALUES (@Po, @Row, @Cells, @Label, @Ordered, @Qty, 'Invoice Generated', @Now, @I
                         {
                             var line = new InvoiceLine
                             {
-                                Id = r.GetInt64(0), ItemCode = r.GetString(1), Description = r.GetString(2), Hsn = r.GetString(3),
-                                Qty = r.GetDouble(4), UnitPrice = r.GetDouble(5), DiscountPercent = r.GetDouble(6),
-                                CaseNo = r.GetString(7), OrderNos = r.GetString(8)
+                                Id = r.GetInt64(0),
+                                ItemCode = r.GetString(1),
+                                Description = r.GetString(2),
+                                Hsn = r.GetString(3),
+                                Qty = r.GetDouble(4),
+                                UnitPrice = r.GetDouble(5),
+                                DiscountPercent = r.GetDouble(6),
+                                CaseNo = r.GetString(7),
+                                OrderNos = r.GetString(8)
                             };
                             byId[line.Id] = line;
                             inv.Lines.Add(line);
@@ -1039,7 +1066,7 @@ UPDATE Invoice SET InvoiceDate = @Date, OrderNos = @Orders, PackingDetails = @Pa
                     cmd.Parameters.AddWithValue("@Subtotal", inv.Subtotal);
                     cmd.Parameters.AddWithValue("@Tax", inv.Tax);
                     cmd.Parameters.AddWithValue("@Total", inv.Total);
-                    cmd.Parameters.AddWithValue("@Folder", inv.Folder ?? "");
+                    cmd.Parameters.AddWithValue("@Folder", AppPaths.InvoiceStored(inv.Folder));
                     cmd.Parameters.AddWithValue("@Id", inv.Id);
                     cmd.ExecuteNonQuery();
                 }
@@ -1320,7 +1347,7 @@ SELECT last_insert_rowid();", conn, tx))
                     cmd.Parameters.AddWithValue("@Date", date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
                     cmd.Parameters.AddWithValue("@Orders", PoNumberText.Combine(names));
                     cmd.Parameters.AddWithValue("@Total", total);
-                    cmd.Parameters.AddWithValue("@Folder", folder ?? "");
+                    cmd.Parameters.AddWithValue("@Folder", AppPaths.InvoiceStored(folder));
                     cmd.Parameters.AddWithValue("@Now", Now());
                     id = Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
                 }
@@ -1355,8 +1382,14 @@ SELECT last_insert_rowid();", conn, tx))
                         DateTime.TryParseExact(r.GetString(2), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d);
                         list.Add(new InvoicePayment
                         {
-                            Id = r.GetInt64(0), InvoiceId = r.GetInt64(1), PayDate = d, Amount = r.GetDouble(3),
-                            PayMode = r.GetString(4), RefId = r.GetString(5), Note = r.GetString(6), ExpenseId = r.GetInt64(7)
+                            Id = r.GetInt64(0),
+                            InvoiceId = r.GetInt64(1),
+                            PayDate = d,
+                            Amount = r.GetDouble(3),
+                            PayMode = r.GetString(4),
+                            RefId = r.GetString(5),
+                            Note = r.GetString(6),
+                            ExpenseId = r.GetInt64(7)
                         });
                     }
                 }
@@ -1538,7 +1571,7 @@ ORDER BY FinYear DESC, InvoiceNo DESC;", poId);
                             InvoiceDate = r.GetString(r.GetOrdinal("InvoiceDate")),
                             OrderNos = r.GetString(r.GetOrdinal("OrderNos")),
                             Total = r.GetDouble(r.GetOrdinal("Total")),
-                            Folder = r.GetString(r.GetOrdinal("Folder")),
+                            Folder = AppPaths.InvoiceFull(r.GetString(r.GetOrdinal("Folder"))),
                             IsRecord = r.GetInt32(r.GetOrdinal("IsRecord")) != 0
                         });
                     }
